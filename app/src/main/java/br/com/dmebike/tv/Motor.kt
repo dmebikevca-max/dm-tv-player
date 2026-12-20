@@ -34,6 +34,7 @@ interface Tela {
  * conta para o sistema como a TV está (a cada 15 s) e executa os comandos do painel.
  */
 class Motor(ctx: Context, private val tela: Tela) {
+    private val app = ctx.applicationContext
     private val prefs = ctx.getSharedPreferences("dmtv", Context.MODE_PRIVATE)
     val cache = Cache(ctx)
     private val escopo = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -70,6 +71,30 @@ class Motor(ctx: Context, private val tela: Tela) {
         }
         escopo.launch { lacoPrincipal() }
         escopo.launch { lacoEstado() }
+        escopo.launch { lacoAtualizacao() }
+    }
+
+    /** Confere atualização do app 1 min depois de abrir e depois a cada 6 horas. */
+    private suspend fun lacoAtualizacao() {
+        delay(60_000)
+        while (escopo.isActive) {
+            try {
+                val nova = withContext(Dispatchers.IO) { Atualizador.conferir() }
+                if (nova != null) {
+                    if (!Atualizador.permitido(app)) {
+                        erro("Atualização ${nova.numero} disponível: falta permitir 'Instalar apps desconhecidos' para o DM TV Player")
+                    } else {
+                        evento("atualizacao", JSONObject().put("de", BuildConfig.VERSION_CODE).put("para", nova.numero))
+                        withContext(Dispatchers.IO) { Atualizador.baixarEInstalar(app, nova) }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                erro("Falha na atualização do app: ${e.message ?: e.javaClass.simpleName}")
+            }
+            delay(6 * 3600_000L)
+        }
     }
 
     fun parar() = escopo.cancel()

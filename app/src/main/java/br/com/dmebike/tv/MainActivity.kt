@@ -376,6 +376,7 @@ class MainActivity : Activity(), Tela {
             if (motor.online) "online" else "sem conexão",
             "sincronizado: $hora",
             if (podeAbrirSozinho()) "abre sozinho: sim" else "abre sozinho: falta permissão",
+            if (Atualizador.permitido(this@MainActivity)) "atualiza sozinho: sim" else "atualiza sozinho: falta permissão",
         )
         motor.baixando?.let { partes += "baixando: $it" }
         rodape.text = (if (extra != null) "$extra\n" else "") + partes.joinToString("   |   ")
@@ -394,15 +395,28 @@ class MainActivity : Activity(), Tela {
 
     private fun pedirPermissaoDeAbrirSozinho() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-        if (Settings.canDrawOverlays(this)) return
+        if (Settings.canDrawOverlays(this)) { pedirPermissaoDeAtualizar(); return }
         val prefs = getSharedPreferences("dmtv", Context.MODE_PRIVATE)
         val chave = "pediuSobreposicao_${BuildConfig.VERSION_CODE}"
-        if (prefs.getBoolean(chave, false)) return
+        if (prefs.getBoolean(chave, false)) { pedirPermissaoDeAtualizar(); return }
         prefs.edit().putBoolean(chave, true).apply()
         try {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         } catch (_: ActivityNotFoundException) {
         } catch (_: SecurityException) {
+        }
+    }
+
+    /** Na segunda abertura (depois da permissão de sobrepor), pede a de instalar atualizações. */
+    private fun pedirPermissaoDeAtualizar() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || Atualizador.permitido(this)) return
+        val prefs = getSharedPreferences("dmtv", Context.MODE_PRIVATE)
+        val chave = "pediuInstalar_${BuildConfig.VERSION_CODE}"
+        if (prefs.getBoolean(chave, false)) return
+        prefs.edit().putBoolean(chave, true).apply()
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+        } catch (_: Exception) {
         }
     }
 
