@@ -81,17 +81,20 @@ class MainActivity : Activity(), Tela {
 
         motor = Motor(this, this)
         motor.iniciar()
+        Guardiao.iniciar(this, abrir = false)
         pedirPermissaoDeAbrirSozinho()
     }
 
     override fun onResume() {
         super.onResume()
+        Guardiao.telaAberta = true
         telaCheia()
         if (listaAtual.isNotEmpty() && !pausadaPeloSistema) player.play()
     }
 
     override fun onStop() {
         super.onStop()
+        Guardiao.telaAberta = false
         player.pause()
     }
 
@@ -189,7 +192,7 @@ class MainActivity : Activity(), Tela {
         avisoTitulo.text = "Vincule esta TV no Sistema DM e-Bike"
         avisoCodigo.text = codigo
         avisoCodigo.visibility = if (codigo.isNotBlank()) View.VISIBLE else View.GONE
-        avisoDetalhe.text = "No sistema: DM TV › TVs › Vincular TV e digite o código acima.\nO código vale 15 minutos e é renovado sozinho."
+        avisoDetalhe.text = "No sistema: DM TV › TVs › Vincular TV e digite o código acima.\nO código vale 15 minutos e é renovado sozinho." + avisoPermissao()
     }
 
     override fun mostrarAviso(titulo: String, detalhe: String) {
@@ -372,6 +375,7 @@ class MainActivity : Activity(), Tela {
             "${listaAtual.distinct().size} vídeo(s)",
             if (motor.online) "online" else "sem conexão",
             "sincronizado: $hora",
+            if (podeAbrirSozinho()) "abre sozinho: sim" else "abre sozinho: falta permissão",
         )
         motor.baixando?.let { partes += "baixando: $it" }
         rodape.text = (if (extra != null) "$extra\n" else "") + partes.joinToString("   |   ")
@@ -382,12 +386,19 @@ class MainActivity : Activity(), Tela {
 
     /* ───────────── Abrir sozinho e se recuperar ───────────── */
 
+    private fun podeAbrirSozinho(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || Settings.canDrawOverlays(this)
+
+    private fun avisoPermissao(): String = if (podeAbrirSozinho()) "" else
+        "\n\nPara a TV abrir este app sozinha: Configurações › Apps › Acesso especial › Sobrepor a outros apps › DM TV Player › ativar."
+
     private fun pedirPermissaoDeAbrirSozinho() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         if (Settings.canDrawOverlays(this)) return
         val prefs = getSharedPreferences("dmtv", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("pediuSobreposicao", false)) return
-        prefs.edit().putBoolean("pediuSobreposicao", true).apply()
+        val chave = "pediuSobreposicao_${BuildConfig.VERSION_CODE}"
+        if (prefs.getBoolean(chave, false)) return
+        prefs.edit().putBoolean(chave, true).apply()
         try {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         } catch (_: ActivityNotFoundException) {

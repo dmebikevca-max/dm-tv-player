@@ -14,6 +14,8 @@ class AoLigar : BroadcastReceiver() {
             "android.intent.action.QUICKBOOT_POWERON",
         )
         if (intent.action !in acoes) return
+        // O guardião fica rodando, tenta abrir de novo algumas vezes e reabre quando a TV sai do modo de espera.
+        Guardiao.iniciar(context, abrir = true)
         try {
             context.startActivity(
                 Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
