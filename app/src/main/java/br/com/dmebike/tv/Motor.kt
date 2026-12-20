@@ -52,6 +52,32 @@ class Motor(ctx: Context, private val tela: Tela) {
         private set
 
     private val erros = ArrayDeque<String>()
+
+    /** Vídeos que esta TV não consegue tocar (id -> md5). Não baixa de novo até o vídeo mudar. */
+    private fun naoToca(): MutableMap<String, String> {
+        val j = JSONObject(prefs.getString("naoToca", "{}") ?: "{}")
+        return j.keys().asSequence().associateWith { j.optString(it) }.toMutableMap()
+    }
+
+    fun tocavel(v: VideoTv): Boolean = naoToca()[v.id]?.let { it != (v.md5 ?: "") } ?: true
+
+    fun marcarNaoToca(id: String, motivo: String) {
+        val v = programacao?.videos?.firstOrNull { it.id == id }
+        val m = naoToca(); m[id] = v?.md5 ?: ""
+        prefs.edit().putString("naoToca", JSONObject(m as Map<*, *>).toString()).apply()
+        cache.apagar(id)
+        evento("video_nao_suportado", JSONObject().put("video", id).put("nome", v?.nome ?: "").put("erro", motivo))
+    }
+
+    /** Avisos que continuam valendo (aparecem no painel enquanto o problema existir). */
+    private fun avisosFixos(): List<String> {
+        val p = programacao ?: return emptyList()
+        return p.videos.filter { !tocavel(it) }.distinctBy { it.id }.map {
+            "A TV não consegue tocar \"${it.nome}\" (formato do vídeo não suportado). Envie em MP4 H.264 1080p."
+        }
+    }
+
+    fun tocaveisProntos(p: Programacao): List<VideoTv> = p.videos.filter { tocavel(it) && cache.pronto(it) }
     private val eventos = mutableListOf<JSONObject>()
     private val confirmacoes = mutableListOf<JSONObject>()
     private val executados = LinkedHashSet<String>()
@@ -59,13 +85,17 @@ class Motor(ctx: Context, private val tela: Tela) {
 
     fun iniciar() {
         evento("app_iniciado", JSONObject().put("versao", BuildConfig.VERSION_NAME))
+        prefs.getString("ultimaFalha", null)?.let {
+            evento("falha_app", JSONObject().put("erro", it.take(1500)))
+            prefs.edit().remove("ultimaFalha").apply()
+        }
         // Sem esperar a internet: se já tem programação salva, começa a tocar do que está na memória.
         prefs.getString("programacao", null)?.let { salvo ->
             try {
                 val p = Programacao.deJson(JSONObject(salvo))
                 if (p.vinculada && token != null) {
                     programacao = p
-                    tela.aplicar(p, p.videos.filter { cache.pronto(it) })
+                    tela.aplicar(p, tocaveisProntos(p))
                 }
             } catch (_: Exception) { }
         }
@@ -159,7 +189,7 @@ class Motor(ctx: Context, private val tela: Tela) {
                 if (programacao?.vinculada != true) evento("pareada", JSONObject().put("nome", p.nome))
                 programacao = p
                 prefs.edit().putString("programacao", d.toString()).remove("codigo").remove("codigoAte").apply()
-                tela.aplicar(p, p.videos.filter { cache.pronto(it) })
+                tela.aplicar(p, tocaveisProntos(p))
                 baixarFaltando(tk, p)
                 withContext(Dispatchers.IO) { cache.limpar(p.manter) }
                 ultimaSinc = System.currentTimeMillis()
@@ -193,7 +223,7 @@ class Motor(ctx: Context, private val tela: Tela) {
     private fun espera(falhas: Int): Long = (10_000L * falhas).coerceAtMost(120_000L)
 
     private suspend fun baixarFaltando(tk: String, p: Programacao) {
-        val faltam = p.videos.filter { !cache.pronto(it) }.distinctBy { it.id }
+        val faltam = p.videos.filter { tocavel(it) && !cache.pronto(it) }.distinctBy { it.id }
         for ((i, v) in faltam.withIndex()) {
             baixando = v.nome
             try {
@@ -204,7 +234,7 @@ class Motor(ctx: Context, private val tela: Tela) {
                 }
                 evento("download_ok", JSONObject().put("video", v.id).put("nome", v.nome))
                 // Libera o vídeo para a lista assim que termina (entra no fim do vídeo atual).
-                tela.aplicar(p, p.videos.filter { cache.pronto(it) })
+                tela.aplicar(p, tocaveisProntos(p))
             } catch (e: ErroApi) {
                 if (e.status == 401) throw e
                 erro(e.message ?: "Falha no download")
@@ -230,7 +260,7 @@ class Motor(ctx: Context, private val tela: Tela) {
                     .put("tocando", tela.tocandoAgora() ?: JSONObject.NULL)
                     .put("usado", cache.usado())
                     .put("livre", cache.livre())
-                    .put("erros", JSONArray(erros.toList()))
+                    .put("erros", JSONArray((avisosFixos() + erros.toList()).take(10)))
                 if (ultimaSinc > 0) corpo.put("sincEm", iso(ultimaSinc))
                 val evs = eventos.toList()
                 val conf = confirmacoes.toList()

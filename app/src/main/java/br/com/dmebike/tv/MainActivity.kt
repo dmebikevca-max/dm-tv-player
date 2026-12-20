@@ -29,6 +29,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -74,7 +75,7 @@ class MainActivity : Activity(), Tela {
         montarTela()
         telaCheia()
 
-        player = ExoPlayer.Builder(this).build()
+        player = ExoPlayer.Builder(this, DefaultRenderersFactory(this).setEnableDecoderFallback(true)).build()
         player.volume = 1f
         visor.player = player
         player.addListener(ouvinte)
@@ -122,7 +123,7 @@ class MainActivity : Activity(), Tela {
 
     private fun montarTela() {
         raiz = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        palco = FrameLayout(this)
+        palco = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         visor = PlayerView(this).apply {
             useController = false
             setShutterBackgroundColor(Color.BLACK)
@@ -132,6 +133,7 @@ class MainActivity : Activity(), Tela {
         }
         palco.addView(visor, FrameLayout.LayoutParams(-1, -1))
         raiz.addView(palco, FrameLayout.LayoutParams(-1, -1))
+        // aviso, código e rodapé ficam dentro do palco: giram junto com a TV em pé
 
         aviso = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -153,23 +155,27 @@ class MainActivity : Activity(), Tela {
         aviso.addView(avisoTitulo)
         aviso.addView(avisoCodigo, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(24f).toInt() })
         aviso.addView(avisoDetalhe)
-        raiz.addView(aviso, FrameLayout.LayoutParams(-1, -1))
+        palco.addView(aviso, FrameLayout.LayoutParams(-1, -1))
 
         progressoTxt = texto(15f, cinza).apply {
             gravity = Gravity.END
             setPadding(0, 0, dp(28f).toInt(), dp(20f).toInt())
             visibility = View.GONE
         }
-        raiz.addView(progressoTxt, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        palco.addView(progressoTxt, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
         rodape = texto(16f, Color.WHITE).apply {
             setBackgroundColor(Color.parseColor("#CC0E0E10"))
             setPadding(dp(24f).toInt(), dp(14f).toInt(), dp(24f).toInt(), dp(14f).toInt())
             visibility = View.GONE
         }
-        raiz.addView(rodape, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        palco.addView(rodape, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
         setContentView(raiz)
+        raiz.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) raiz.post { ajustarPalco() }
+        }
+        aplicarRotacao(getSharedPreferences("dmtv", Context.MODE_PRIVATE).getInt("rotacao", 0), forcar = true)
         mostrarAviso("Iniciando…", "")
     }
 
@@ -204,8 +210,7 @@ class MainActivity : Activity(), Tela {
     }
 
     override fun progresso(texto: String?) {
-        progressoTxt.text = texto ?: ""
-        progressoTxt.visibility = if (texto != null && listaAtual.isEmpty()) View.VISIBLE else View.GONE
+        progressoTxt.visibility = View.GONE
         if (texto != null && listaAtual.isEmpty()) {
             aviso.visibility = View.VISIBLE
             avisoCodigo.visibility = View.GONE
@@ -264,16 +269,22 @@ class MainActivity : Activity(), Tela {
         player.playWhenReady = !p
     }
 
-    private fun aplicarRotacao(graus: Int) {
-        if (graus == rotacao && palco.rotation == graus.toFloat()) return
+    private fun aplicarRotacao(graus: Int, forcar: Boolean = false) {
+        if (!forcar && graus == rotacao && palco.rotation == graus.toFloat()) return
         rotacao = graus
-        raiz.post {
-            val w = raiz.width; val h = raiz.height
-            val lp = if (graus == 90 || graus == 270) FrameLayout.LayoutParams(h, w, Gravity.CENTER)
-            else FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)
-            palco.layoutParams = lp
-            palco.rotation = graus.toFloat()
-        }
+        getSharedPreferences("dmtv", Context.MODE_PRIVATE).edit().putInt("rotacao", graus).apply()
+        ajustarPalco()
+    }
+
+    /** Gira o palco inteiro (vídeo, código e avisos). Refeito sempre que o tamanho da tela muda. */
+    private fun ajustarPalco() {
+        val w = raiz.width; val h = raiz.height
+        if (w <= 0 || h <= 0) return
+        val deitado = rotacao == 90 || rotacao == 270
+        val lp = if (deitado) FrameLayout.LayoutParams(h, w, Gravity.CENTER) else FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)
+        val atual = palco.layoutParams as? FrameLayout.LayoutParams
+        if (atual == null || atual.width != lp.width || atual.height != lp.height) palco.layoutParams = lp
+        palco.rotation = rotacao.toFloat()
     }
 
     private fun aplicarAjuste(a: String) {
@@ -332,13 +343,25 @@ class MainActivity : Activity(), Tela {
 
         override fun onPlayerError(error: PlaybackException) {
             val id = player.currentMediaItem?.mediaId
-            motor.evento("erro_reproducao", JSONObject().put("video", id ?: "").put("erro", error.errorCodeName))
-            // Arquivo com problema: apaga para baixar de novo e pula para o próximo.
-            if (id != null) motor.cache.apagar(id)
+            val formato = error.errorCode in 4000..4999 ||
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+            if (id != null) {
+                if (formato) {
+                    // A TV não decodifica este vídeo (ex.: 4K/HEVC/HDR do iPhone): não baixa de novo, avisa o painel.
+                    motor.marcarNaoToca(id, error.errorCodeName)
+                } else {
+                    motor.evento("erro_reproducao", JSONObject().put("video", id).put("erro", error.errorCodeName))
+                    motor.cache.apagar(id) // arquivo com problema: baixa de novo
+                }
+            }
             val restante = listaAtual.filter { it != id }
             if (restante.isEmpty()) {
                 listaAtual = emptyList()
-                mostrarAviso("Não foi possível tocar o vídeo", "Baixando de novo…")
+                mostrarAviso(
+                    if (formato) "Esta TV não consegue tocar o vídeo enviado" else "Não foi possível tocar o vídeo",
+                    if (formato) "Envie o vídeo em MP4 (H.264) 1080p pelo sistema" else "Baixando de novo…",
+                )
             } else {
                 val pos = player.currentMediaItemIndex.coerceAtMost(restante.size - 1)
                 principal.post { tocarLista(restante, pos) }
@@ -433,6 +456,10 @@ class MainActivity : Activity(), Tela {
     private fun instalarReinicioEmFalha() {
         val padrao = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                getSharedPreferences("dmtv", Context.MODE_PRIVATE).edit()
+                    .putString("ultimaFalha", android.util.Log.getStackTraceString(e)).commit()
+            } catch (_: Throwable) { }
             try { agendarAbertura(3000) } catch (_: Throwable) { }
             padrao?.uncaughtException(t, e) ?: exitProcess(2)
         }
